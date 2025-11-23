@@ -659,6 +659,39 @@ namespace hooks
 		return SoulGemList;
 	}
 
+	float OnMeleeHitHook::GetCharges(RE::TESSoulGem *b_gem)
+	{
+		float charge = 0.0f;
+
+		switch (b_gem->GetContainedSoul())
+		{
+		case RE::SOUL_LEVEL::kPetty:
+			charge = 250.0f;
+			break;
+
+		case RE::SOUL_LEVEL::kLesser:
+			charge = 500.0f;
+			break;
+
+		case RE::SOUL_LEVEL::kCommon:
+			charge = 1000.0f;
+			break;
+
+		case RE::SOUL_LEVEL::kGreater:
+			charge = 2000.0f;
+			break;
+
+		case RE::SOUL_LEVEL::kGrand:
+			charge = 3000.0f;
+			break;
+
+		default:
+			break;
+		}
+
+		return charge;
+	}
+
 	std::pair<RE::TESSoulGem *, float> OnMeleeHitHook::GetSoulgem(RE::Actor *a_actor, float initial_diff)
 	{
 
