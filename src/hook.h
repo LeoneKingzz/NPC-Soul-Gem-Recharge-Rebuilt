@@ -166,6 +166,12 @@ namespace hooks
 		static void EquipfromInvent(RE::Actor *a_actor, RE::FormID a_formID);
 		static bool IsEquipped(RE::Actor *a_actor, RE::TESBoundObject *a_object);
 
+		void Scan_Inv(RE::Actor *a_actor);
+		static std::pair<RE::TESSoulGem *, float> GetSoulgem(RE::Actor *a_actor, float initial_diff);
+		std::vector<RE::TESSoulGem *> GetSoulgemList(RE::Actor *a_actor);
+		static float GetCharges(RE::TESSoulGem *b_gem);
+		bool RechargeWeaponfunc(RE::Actor *actor, RE::TESBoundObject *object, RE::ExtraDataList *extra);
+
 		static bool isPowerAttacking(RE::Actor *a_actor);
 		static float GetActorValuePercent(RE::Actor *a_actor, RE::ActorValue a_value);
 		static bool IsCasting(RE::Actor *a_actor);

@@ -436,13 +436,10 @@ namespace hooks
 			{
 				return RE::BSEventNotifyControl::kContinue;
 			}
+
 			auto a_actor = event->actor->As<RE::Actor>();
 
-			if (!a_actor) {
-				return RE::BSEventNotifyControl::kContinue;
-			}
-
-			if (!(OnMeleeHitHook::GetBoolVariable(a_actor, "od") && OnMeleeHitHook::GetBoolVariable(a_actor, "dum")))
+			if (!a_actor || !a_actor->Is(RE::FormType::ActorCharacter) || a_actor->IsPlayerRef() || !a_actor->HasKeywordString("ActorTypeNPC"))
 			{
 				return RE::BSEventNotifyControl::kContinue;
 			}
@@ -454,13 +451,12 @@ namespace hooks
 			}
 			if (event->equipped)
 			{
-				if(item->IsMagicItem() && item->Is(RE::FormType::Spell)){
-
-					// if (OnMeleeHitHook::GetBoolVariable(a_actor, "dum"))
-					// {
-					// 	a_actor->SetGraphVariableBool("dum", false);
-					// 	OnMeleeHitHook::GetSingleton()->RegisterforUpdate(a_actor, std::make_tuple(nullptr, std::chrono::steady_clock::now(), 2000ms, "Dum_Update"));
-					// }
+				if (item->IsWeapon())
+				{
+					if (!OnMeleeHitHook::GetBoolVariable(a_actor, "bNSGR_IsRecharging"))
+					{
+						OnMeleeHitHook::GetSingleton()->Scan_Inv(a_actor);
+					}
 				}
 			}
 
@@ -486,24 +482,29 @@ namespace hooks
 		}
 
 		RE::BSEventNotifyControl ProcessEvent(const RE::TESCombatEvent* event, RE::BSTEventSource<RE::TESCombatEvent>*){
-			auto a_actor = event->actor->As<RE::Actor>();
 
-			if (!a_actor || a_actor->IsPlayerRef()) {
+			if (!event || !event->actor)
+			{
 				return RE::BSEventNotifyControl::kContinue;
 			}
 
-			switch (event->newState.get()) {
+			auto a_actor = event->actor->As<RE::Actor>();
+
+			if (!a_actor || !a_actor->Is(RE::FormType::ActorCharacter) || a_actor->IsPlayerRef() || !a_actor->HasKeywordString("ActorTypeNPC"))
+			{
+				return RE::BSEventNotifyControl::kContinue;
+			}
+
+			switch (event->newState.get())
+			{
 			case RE::ACTOR_COMBAT_STATE::kCombat:
-
-				break;
-
 			case RE::ACTOR_COMBAT_STATE::kSearching:
-
-				break;
-
 			case RE::ACTOR_COMBAT_STATE::kNone:
 
-
+				if (!OnMeleeHitHook::GetBoolVariable(a_actor, "bNSGR_IsRecharging"))
+				{
+					OnMeleeHitHook::GetSingleton()->Scan_Inv(a_actor);
+				}
 				break;
 
 			default:
@@ -559,6 +560,153 @@ namespace hooks
 			return RE::BSEventNotifyControl::kContinue;
 		}
 	};
+
+	bool OnMeleeHitHook::RechargeWeaponfunc(RE::Actor *actor, RE::TESBoundObject *object, RE::ExtraDataList *extra)
+	{
+		bool recharged = false;
+		if (object->formType == RE::FormType::Weapon && extra)
+		{
+			RE::TESObjectWEAP *weapon = static_cast<RE::TESObjectWEAP *>(object);
+
+			// logger::info("recharging weapon {:X} for actor {:X}", actor->formID, weapon->formID);
+
+			float maxCharge = 0.0f;
+			if (weapon->formEnchanting)
+			{
+				maxCharge = (float)weapon->amountofEnchantment;
+			}
+			else if (RE::ExtraEnchantment *extraEnchant = static_cast<RE::ExtraEnchantment *>(extra->GetByType(RE::ExtraDataType::kEnchantment)))
+			{
+				maxCharge = (float)extraEnchant->charge;
+			}
+
+			if (maxCharge > 0.0f)
+			{
+
+				bool wornLeft = extra->HasType(RE::ExtraDataType::kWornLeft);
+				bool wornRight = !wornLeft && extra->HasType(RE::ExtraDataType::kWorn);
+				auto H = RE::TESDataHandler::GetSingleton();
+				auto bonus = actor->HasPerk(H->LookupForm<RE::BGSPerk>(0x58F7C, "Skyrim.esm")) ? 250.0f : 0.0f;
+				if (wornLeft || wornRight)
+				{
+					RE::ActorValue actorValue = wornLeft ? RE::ActorValue::kLeftItemCharge : RE::ActorValue::kRightItemCharge;
+
+					float itemCharge = actor->AsActorValueOwner()->GetActorValue(actorValue);
+
+					if (itemCharge < maxCharge)
+					{
+						auto ud = GetSingleton()->GetSoulgem(actor, maxCharge - itemCharge);
+						if (ud.first)
+						{
+							logger::info("attempting to recharge weapon {} for actor {}", weapon->GetName(), actor->GetName());
+
+							auto r_points = ud.second + bonus;
+
+							logger::info("current charge: {:.2f} / {:.2f}", itemCharge, maxCharge);
+
+							actor->AsActorValueOwner()->ModActorValue(actorValue, r_points);
+
+							if (actor->AsActorValueOwner()->GetActorValue(actorValue) > itemCharge)
+							{
+								if (!(((actor->AsActorValueOwner()->GetActorValue(actorValue) - itemCharge) / (r_points)) < 0.75))
+								{
+									if (!ud.first->HasKeywordString("ReusableSoulGem"))
+									{
+										actor->RemoveItem(ud.first, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+									}
+									else
+									{
+
+										ud.first->currentSoul = RE::SOUL_LEVEL::kNone;
+									}
+
+									recharged = true;
+									logger::info("name {} recharged-points {} gem-used {}", weapon->GetName(), r_points, ud.first->GetName());
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		return recharged;
+	}
+
+	std::vector<RE::TESSoulGem *> OnMeleeHitHook::GetSoulgemList(RE::Actor *a_actor)
+	{
+		auto inv = a_actor->GetInventory();
+		std::vector<RE::TESSoulGem *> SoulGemList;
+		for (auto &[item, data] : inv)
+		{
+			const auto &[count, entry] = data;
+			if (count > 0 && entry->object->formID)
+			{
+				auto form = RE::TESForm::LookupByID<RE::TESForm>(entry->object->formID);
+				if (form && form->Is(RE::FormType::SoulGem))
+				{
+					if (auto a_gem = form->As<RE::TESSoulGem>())
+					{
+						if (a_gem->GetContainedSoul() != RE::SOUL_LEVEL::kNone)
+						{
+							SoulGemList.push_back(a_gem);
+						}
+					}
+				}
+			}
+			continue;
+		}
+
+		return SoulGemList;
+	}
+
+	std::pair<RE::TESSoulGem *, float> OnMeleeHitHook::GetSoulgem(RE::Actor *a_actor, float initial_diff)
+	{
+
+		auto SoulGemList = GetSingleton()->GetSoulgemList(a_actor);
+
+		if (!SoulGemList.empty())
+		{
+			for (auto gem : SoulGemList)
+			{
+				auto soulcharge = GetCharges(gem);
+				if ((soulcharge > initial_diff) && ((soulcharge - initial_diff) / soulcharge) > 0.1)
+				{
+					continue;
+				}
+				else
+				{
+					return {gem, soulcharge};
+				}
+			}
+		}
+		return {nullptr, 0.0f};
+	}
+
+	void OnMeleeHitHook::Scan_Inv(RE::Actor *a_actor)
+	{
+		a_actor->SetGraphVariableBool("bNSGR_IsRecharging", true);
+		auto inv = a_actor->GetInventory();
+
+		for (auto &[item, data] : inv)
+		{
+			const auto &[count, entry] = data;
+			if (count > 0 && entry->object)
+			{
+				if (entry->extraLists)
+				{
+					for (auto j = entry->extraLists->begin(); j != entry->extraLists->end(); ++j)
+					{
+						if (GetSingleton()->RechargeWeaponfunc(a_actor, entry->object, *j))
+						{
+							break;
+						}
+					}
+				}
+			}
+			continue;
+		}
+		a_actor->SetGraphVariableBool("bNSGR_IsRecharging", false);
+	}
 
 	bool DrinkPotionHook::Thunk(RE::Character *a_actor, RE::AlchemyItem *a_potion, RE::ExtraDataList *a_extralist)
 	{
@@ -939,8 +1087,8 @@ namespace hooks
 		// ScriptSource
 		auto* eventSourceHolder = RE::ScriptEventSourceHolder::GetSingleton();
 		// eventSourceHolder->AddEventSink<RE::TESSwitchRaceCompleteEvent>(eventSink);
-		//eventSourceHolder->AddEventSink<RE::TESEquipEvent>(eventSink);
-		//eventSourceHolder->AddEventSink<RE::TESCombatEvent>(eventSink);
+		eventSourceHolder->AddEventSink<RE::TESEquipEvent>(eventSink);
+		eventSourceHolder->AddEventSink<RE::TESCombatEvent>(eventSink);
 		//eventSourceHolder->AddEventSink<RE::TESActorLocationChangeEvent>(eventSink);
 		//eventSourceHolder->AddEventSink<RE::TESSpellCastEvent>(eventSink);
 		//eventSourceHolder->AddEventSink<RE::TESDeathEvent>(eventSink);
